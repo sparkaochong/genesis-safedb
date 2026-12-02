@@ -1,0 +1,39 @@
+# Genesis SafeDB MCP —— 可选 PostgreSQL 16 零风险演练业务库覆盖编排
+# 与 SafeDB 元数据库物理隔离，预置合成 orders / customers / payroll_secret 表及数据库级只读账号 demo_ro。
+# 用法：
+#   ./init-env.sh
+#   docker compose -f docker-compose.safedb.yml -f docker-compose.safedb.demo-pg.yml up -d
+# 控制台「数据源管理」接入参数：
+#   类型：POSTGRESQL  主机：safedb-demo-pg  端口：5432  库名：safedb_demo  用户：demo_ro  密码：见本地 .env 中 SAFEDB_DEMO_PG_PASSWORD
+
+volumes:
+  safedb-demo-pg-data:
+
+services:
+  safedb-demo-pg:
+    image: postgres:16-alpine
+    container_name: genesis-safedb-demo-pg
+    restart: on-failure:5
+    mem_limit: 512m
+    networks: [safedb-net]
+    environment:
+      POSTGRES_PASSWORD: "${SAFEDB_DEMO_PG_ROOT_PASSWORD:?SAFEDB_DEMO_PG_ROOT_PASSWORD must be set (run ./init-env.sh)}"
+      POSTGRES_DB: safedb_demo
+      POSTGRES_USER: postgres
+      SAFEDB_DEMO_PG_RO_PASSWORD: "${SAFEDB_DEMO_PG_PASSWORD:?SAFEDB_DEMO_PG_PASSWORD must be set (run ./init-env.sh)}"
+      TZ: Asia/Shanghai
+    volumes:
+      - safedb-demo-pg-data:/var/lib/postgresql/data
+      - ./demo-pg-init.sql:/docker-entrypoint-initdb.d/01-demo-pg-init.sql:ro
+      - ./demo-pg-grant-ro.sh:/docker-entrypoint-initdb.d/02-demo-pg-grant-ro.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d safedb_demo"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"

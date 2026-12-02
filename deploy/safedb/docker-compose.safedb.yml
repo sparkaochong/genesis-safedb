@@ -1,0 +1,116 @@
+# Genesis SafeDB MCP —— 外部团队 5 分钟自托管一键启动编排（纯预构建镜像拉取模式）
+# 用法：
+#   ./init-env.sh                     # 自动生成 600 权限随机强密钥 .env（或手动 cp .env.safedb.example .env）
+#   docker compose -f docker-compose.safedb.yml up -d
+#   # 若在源码仓库内本地编译构建，请叠加构建覆盖文件：
+#   # docker compose -f docker-compose.safedb.yml -f docker-compose.safedb.build.yml up -d --build
+#   打开 http://localhost:18080/safedb
+
+networks:
+  safedb-net:
+    driver: bridge
+
+volumes:
+  safedb-mysql-data:
+  safedb-redis-data:
+
+services:
+  safedb-mysql:
+    image: mysql:8.0
+    container_name: genesis-safedb-mysql
+    restart: unless-stopped
+    networks: [safedb-net]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${SAFEDB_MYSQL_ROOT_PASSWORD:?SAFEDB_MYSQL_ROOT_PASSWORD must be set}
+      MYSQL_DATABASE: ${SAFEDB_MYSQL_DATABASE:-genesis_safedb}
+      MYSQL_USER: ${SAFEDB_MYSQL_USER:-safedb}
+      MYSQL_PASSWORD: ${SAFEDB_MYSQL_PASSWORD:?SAFEDB_MYSQL_PASSWORD must be set}
+      TZ: Asia/Shanghai
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - safedb-mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+
+  safedb-redis:
+    image: redis:7-alpine
+    container_name: genesis-safedb-redis
+    restart: unless-stopped
+    networks: [safedb-net]
+    environment:
+      REDISCLI_AUTH: ${SAFEDB_REDIS_PASSWORD:?SAFEDB_REDIS_PASSWORD must be set}
+    command: redis-server --appendonly yes --maxmemory 192mb --maxmemory-policy noeviction --requirepass "${SAFEDB_REDIS_PASSWORD:?SAFEDB_REDIS_PASSWORD must be set}"
+    volumes:
+      - safedb-redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  safedb-server:
+    image: ${SAFEDB_SERVER_IMAGE:-crpi-e269aywu4ci2vkpb.cn-hangzhou.personal.cr.aliyuncs.com/genesis-safedb/genesis-safedb-server:latest}
+    container_name: genesis-safedb-server
+    restart: unless-stopped
+    networks: [safedb-net]
+    depends_on:
+      safedb-mysql:
+        condition: service_healthy
+      safedb-redis:
+        condition: service_healthy
+    environment:
+      GENESIS_DB_URL: jdbc:mysql://safedb-mysql:3306/${SAFEDB_MYSQL_DATABASE:-genesis_safedb}?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+      MYSQL_USER: ${SAFEDB_MYSQL_USER:-safedb}
+      MYSQL_PASSWORD: ${SAFEDB_MYSQL_PASSWORD}
+      REDIS_HOST: safedb-redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${SAFEDB_REDIS_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (min 32 chars)}
+      # #47 数据源凭据 AES-256-GCM 独立主密钥
+      GENESIS_CREDENTIAL_ENCRYPTION_ENABLED: "true"
+      GENESIS_CREDENTIAL_KEY: ${GENESIS_CREDENTIAL_KEY:?GENESIS_CREDENTIAL_KEY must be set}
+      # #51 SSRF 防护：云元数据永远硬拒绝；外网托管可设 false 并填写 ALLOWLIST_HOSTS
+      GENESIS_SSRF_GUARD_ENABLED: "true"
+      GENESIS_SSRF_ALLOW_PRIVATE_NETWORKS: ${GENESIS_SSRF_ALLOW_PRIVATE_NETWORKS:-true}
+      GENESIS_SSRF_ALLOWLIST_HOSTS: ${GENESIS_SSRF_ALLOWLIST_HOSTS:-}
+      # Path C SafeDB 商业精简模式 + 免短信自助开通个人工作区
+      GENESIS_PRODUCT_EDITION: safedb
+      GENESIS_PRODUCT_DISPLAY_NAME: "Genesis SafeDB MCP"
+      GENESIS_SELF_SERVE_SIGNUP: ${GENESIS_SELF_SERVE_SIGNUP:-true}
+      SMS_ENABLED: "false"
+      # 关闭全部重型大数据外部依赖（零 DolphinScheduler / Atlas / Superset）
+      DS_ENABLED: "false"
+      ATLAS_ENABLED: "false"
+      SUPERSET_ENABLED: "false"
+      DEMO_ENABLED: "false"
+      # K0-06/K0-10 默认关闭外部 AI 外发，纯 SafeDB MCP 网关无需模型密钥即可运行
+      GENESIS_AI_FEATURES_ENABLED: ${GENESIS_AI_FEATURES_ENABLED:-none}
+      GENESIS_AI_EGRESS_ALLOW_EXTERNAL: "false"
+      # 首次启动引导管理员（登录后改密并从 .env 移除即可；移除后保持空值，不影响后续重启）
+      GENESIS_BOOTSTRAP_ADMIN_USERNAME: ${GENESIS_BOOTSTRAP_ADMIN_USERNAME:-admin}
+      GENESIS_BOOTSTRAP_ADMIN_PASSWORD: ${GENESIS_BOOTSTRAP_ADMIN_PASSWORD:-}
+      # 可选离线商业许可证
+      GENESIS_LICENSE_PAYLOAD: ${GENESIS_LICENSE_PAYLOAD:-}
+      GENESIS_LICENSE_PUBLIC_KEY: ${GENESIS_LICENSE_PUBLIC_KEY:-}
+      GENESIS_CORS_ORIGINS: ${GENESIS_CORS_ORIGINS:-http://localhost:18080}
+    volumes:
+      # 只读挂载宿主机 machine-id，确保容器升级重建后商业许可证硬件指纹保持不变（Linux 标准路径 /etc/machine-id）
+      - ${SAFEDB_MACHINE_ID_PATH:-/etc/machine-id}:/etc/machine-id:ro
+
+  safedb-web:
+    image: ${SAFEDB_WEB_IMAGE:-crpi-e269aywu4ci2vkpb.cn-hangzhou.personal.cr.aliyuncs.com/genesis-safedb/genesis-safedb-web:latest}
+    container_name: genesis-safedb-web
+    restart: unless-stopped
+    networks: [safedb-net]
+    depends_on:
+      safedb-server:
+        condition: service_healthy
+    ports:
+      - "${SAFEDB_HTTP_PORT:-18080}:80"
+    environment:
+      BACKEND_HOST: safedb-server
+      BACKEND_PORT: 8080
